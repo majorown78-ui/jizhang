@@ -15,6 +15,123 @@ jobs:
       - name: Unzip Android project
         run: unzip -o ExpenseTrackerAndroid.zip
 
+      - name: Fix BackupManager and Test
+        run: |
+          cat << 'EOF' > ExpenseTrackerAndroid/app/src/main/java/com/localexpense/app/data/BackupManager.kt
+          package com.localexpense.app.data
+
+          import org.json.JSONArray
+          import org.json.JSONObject
+
+          object BackupManager {
+
+              private fun escapeCsv(value: String): String {
+                  val needsQuote = value.contains(',') || value.contains('"') || value.contains('\n') || value.contains('\r')
+                  return if (needsQuote) {
+                      "\"${value.replace("\"", "\"\"")}\""
+                  } else {
+                      value
+                  }
+              }
+
+              fun buildCsv(items: List<ExpenseWithCategory>): String {
+                  val sb = StringBuilder()
+                  sb.append('\uFEFF')
+                  sb.append("日期,时间,分类,金额(元),备注\r\n")
+                  for (item in items) {
+                      sb.append(escapeCsv(item.date)).append(',')
+                      sb.append(escapeCsv(item.time)).append(',')
+                      sb.append(escapeCsv(item.categoryName)).append(',')
+                      sb.append(MoneyUtils.formatPlain(item.amountCents)).append(',')
+                      sb.append(escapeCsv(item.note)).append("\r\n")
+                  }
+                  return sb.toString()
+              }
+
+              fun buildBackupJson(categories: List<CategoryEntity>, expenses: List<ExpenseEntity>): String {
+                  val root = JSONObject()
+                  root.put("version", 1)
+                  root.put("exportedAt", System.currentTimeMillis())
+
+                  val catArray = JSONArray()
+                  for (c in categories) {
+                      catArray.put(
+                          JSONObject()
+                              .put("id", c.id)
+                              .put("name", c.name)
+                              .put("iconKey", c.iconKey)
+                              .put("colorHex", c.colorHex)
+                              .put("sortOrder", c.sortOrder)
+                              .put("isCustom", c.isCustom)
+                      )
+                  }
+                  root.put("categories", catArray)
+
+                  val expArray = JSONArray()
+                  for (e in expenses) {
+                      expArray.put(
+                          JSONObject()
+                              .put("id", e.id)
+                              .put("amountCents", e.amountCents)
+                              .put("categoryId", e.categoryId)
+                              .put("date", e.date)
+                              .put("time", e.time)
+                              .put("month", e.month)
+                              .put("note", e.note)
+                              .put("createdAt", e.createdAt)
+                      )
+                  }
+                  root.put("expenses", expArray)
+                  return root.toString(2)
+              }
+
+              data class ParsedBackup(
+                  val categories: List<CategoryEntity>,
+                  val expenses: List<ExpenseEntity>
+              )
+
+              fun parseBackupJson(raw: String): ParsedBackup {
+                  val root = JSONObject(raw)
+                  val catArray = root.getJSONArray("categories")
+                  val categories = buildList {
+                      for (i in 0 until catArray.length()) {
+                          val obj = catArray.getJSONObject(i)
+                          add(
+                              CategoryEntity(
+                                  id = obj.getLong("id"),
+                                  name = obj.getString("name"),
+                                  iconKey = obj.getString("iconKey"),
+                                  colorHex = obj.getLong("colorHex"),
+                                  sortOrder = obj.optInt("sortOrder", i),
+                                  isCustom = obj.optBoolean("isCustom", false)
+                              )
+                          )
+                      }
+                  }
+                  val expArray = root.getJSONArray("expenses")
+                  val expenses = buildList {
+                      for (i in 0 until expArray.length()) {
+                          val obj = expArray.getJSONObject(i)
+                          val date = obj.getString("date")
+                          add(
+                              ExpenseEntity(
+                                  id = obj.optLong("id", 0),
+                                  amountCents = obj.getLong("amountCents"),
+                                  categoryId = obj.getLong("categoryId"),
+                                  date = date,
+                                  time = obj.getString("time"),
+                                  month = obj.optString("month", date.take(7)),
+                                  note = obj.optString("note", ""),
+                                  createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                              )
+                          )
+                      }
+                  }
+                  return ParsedBackup(categories, expenses)
+              }
+          }
+          EOF
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -28,11 +145,11 @@ jobs:
 
       - name: Run Unit Tests
         working-directory: ExpenseTrackerAndroid
-        run: gradle testDebugUnitTest
+        run: gradle testDebugUnitTest -Pandroid.suppressUnsupportedCompileSdk=35
 
       - name: Build Debug APK
         working-directory: ExpenseTrackerAndroid
-        run: gradle assembleDebug
+        run: gradle assembleDebug -Pandroid.suppressUnsupportedCompileSdk=35
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
